@@ -9,6 +9,7 @@ fn setup(text: &str) -> String {
     let path = format!("/tmp/{id}.rs");
     let mut file = OpenOptions::new()
         .create(true)
+        .truncate(true)
         .read(false)
         .write(true)
         .open(&path)
@@ -109,6 +110,18 @@ fn fix_three() {
     #[cfg(feature = "log")]
     const EXPECTED: &str = "impl Unit {\n    #[cfg_attr(feature = \"tracing\", log_instrument::instrument)]\n    fn one() {}\n}";
     fix(GIVEN, EXPECTED, Some("feature = \"tracing\""));
+}
+
+/// Return types with precise capturing (`impl Trait + use<..>`), which older syn
+/// couldn't parse (issue #18).
+#[test]
+fn fix_four() {
+    const GIVEN: &str = "fn some<'a>(thing: &'a u8) -> impl Sized + use<'a> {\n    thing\n}\nfn none(thing: &u8) -> impl Sized + use<> {\n    *thing\n}";
+    #[cfg(not(feature = "log"))]
+    const EXPECTED: &str = "#[tracing::instrument(level = \"trace\", skip(thing))]\nfn some<'a>(thing: &'a u8) -> impl Sized + use<'a> {\n    thing\n}\n#[tracing::instrument(level = \"trace\", skip(thing))]\nfn none(thing: &u8) -> impl Sized + use<> {\n    *thing\n}";
+    #[cfg(feature = "log")]
+    const EXPECTED: &str = "#[log_instrument::instrument]\nfn some<'a>(thing: &'a u8) -> impl Sized + use<'a> {\n    thing\n}\n#[log_instrument::instrument]\nfn none(thing: &u8) -> impl Sized + use<> {\n    *thing\n}";
+    fix(GIVEN, EXPECTED, None);
 }
 
 #[test]
