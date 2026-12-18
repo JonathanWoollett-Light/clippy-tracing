@@ -14,7 +14,13 @@
     clippy::print_stderr,
     clippy::wildcard_enum_match_arm,
     clippy::arithmetic_side_effects,
-    clippy::single_char_lifetime_names
+    clippy::single_char_lifetime_names,
+    clippy::rest_pattern_accessible_field,   // conflicts with unneeded_field_pattern
+    clippy::arbitrary_source_item_ordering,  // items are grouped by purpose, not name
+    clippy::missing_inline_in_public_items,  // binary crate, no public API to inline across
+    clippy::std_instead_of_core,             // std is always available to a binary
+    clippy::shadow_reuse,                    // intentional re-binding after transforming a value
+    reason = "Mitigates excessive and sometimes conflicting warnings from `clippy::restriction`."
 )]
 
 extern crate alloc;
@@ -25,8 +31,8 @@ use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use syn::spanned::Spanned;
-use syn::visit::Visit;
+use syn::spanned::Spanned as _;
+use syn::visit::Visit as _;
 use walkdir::WalkDir;
 
 use std::error::Error;
@@ -160,10 +166,10 @@ impl syn::visit::Visit<'_> for CheckVisitor {
 /// Visitor for the `fix` action.
 struct FixVisitor<'a> {
     /// A custom path suffix.
-    suffix: &'a Option<String>,
+    suffix: Option<&'a str>,
     /// A `cfg_attr` condition.
-    cfg_attr: &'a Option<String>,
-    /// Source
+    cfg_attr: Option<&'a str>,
+    /// Source.
     list: SegmentedList,
 }
 impl From<FixVisitor<'_>> for String {
@@ -200,7 +206,8 @@ impl syn::visit::Visit<'_> for FixVisitor<'_> {
     }
 }
 
-fn instrument(sig: &syn::Signature, suffix: &Option<String>, cfg_attr: &Option<String>) -> String {
+/// Returns the attribute to add to a function: the instrument macro, under `cfg_attr` if given.
+fn instrument(sig: &syn::Signature, suffix: Option<&str>, cfg_attr: Option<&str>) -> String {
     let instr = inner_instrument(sig, suffix);
     if let Some(cfg_attr) = cfg_attr {
         format!("#[cfg_attr({cfg_attr}, {instr})]")
@@ -211,7 +218,7 @@ fn instrument(sig: &syn::Signature, suffix: &Option<String>, cfg_attr: &Option<S
 
 /// Returns the instrument macro for a given function signature.
 #[cfg(not(feature = "log"))]
-fn inner_instrument(sig: &syn::Signature, suffix: &Option<String>) -> String {
+fn inner_instrument(sig: &syn::Signature, suffix: Option<&str>) -> String {
     let iter = sig.inputs.iter().flat_map(|arg| match arg {
         syn::FnArg::Receiver(_) => vec![String::from("self")],
         syn::FnArg::Typed(syn::PatType { pat, .. }) => match &**pat {
@@ -229,17 +236,14 @@ fn inner_instrument(sig: &syn::Signature, suffix: &Option<String>) -> String {
     let args = itertools::intersperse(iter, String::from(", ")).collect::<String>();
     format!(
         "{}instrument(level = \"trace\", skip({args}))",
-        suffix.as_ref().map_or("tracing::", String::as_str)
+        suffix.unwrap_or("tracing::")
     )
 }
 
 /// Returns the instrument macro for a given function signature.
 #[cfg(feature = "log")]
-fn inner_instrument(_sig: &syn::Signature, suffix: &Option<String>) -> String {
-    format!(
-        "{}instrument",
-        suffix.as_ref().map_or("log_instrument::", String::as_str)
-    )
+fn inner_instrument(_sig: &syn::Signature, suffix: Option<&str>) -> String {
+    format!("{}instrument", suffix.unwrap_or("log_instrument::"))
 }
 
 /// Type to return from `main` to support returning an error then handling it.
@@ -252,7 +256,10 @@ enum Exit {
     /// Process ran `check` action and found missing instrumentation.
     Check = 2,
 }
-#[allow(clippy::as_conversions)]
+#[expect(
+    clippy::as_conversions,
+    reason = "Exit is #[repr(u8)], so the cast gives each variant's discriminant."
+)]
 impl std::process::Termination for Exit {
     fn report(self) -> ExitCode {
         ExitCode::from(self as u8)
@@ -316,19 +323,25 @@ fn exec() -> Result<Option<(PathBuf, usize, usize)>, ExecError> {
         // The file must not be a `build.rs` file.
         let b = !entry_path.ends_with("build.rs");
         // The file must be a `.rs` file.
-        let c = entry_path.extension().map_or(false, |ext| ext == "rs");
+        let c = entry_path.extension().is_some_and(|ext| ext == "rs");
 
         if a && b && c {
             let file = OpenOptions::new()
                 .read(true)
                 .open(&entry_path)
                 .map_err(ExecError::File)?;
-            let res = apply(&args.action, &args.suffix, &args.cfg_attr, file, |_| {
-                OpenOptions::new()
-                    .write(true)
-                    .truncate(true)
-                    .open(&entry_path)
-            })
+            let res = apply(
+                &args.action,
+                args.suffix.as_deref(),
+                args.cfg_attr.as_deref(),
+                file,
+                |_| {
+                    OpenOptions::new()
+                        .write(true)
+                        .truncate(true)
+                        .open(&entry_path)
+                },
+            )
             .map_err(ExecError::Apply)?;
 
             if let Some(span) = res {
@@ -369,13 +382,17 @@ impl Error for ApplyError {}
 
 /// Apply the given action to the given source and outputs the result to the target produced by the
 /// given closure.
-fn apply<R: Read, W: Write>(
+fn apply<R, W>(
     action: &Action,
-    suffix: &Option<String>,
-    cfg_attr: &Option<String>,
+    suffix: Option<&str>,
+    cfg_attr: Option<&str>,
     mut source: R,
     target: impl Fn(R) -> Result<W, std::io::Error>,
-) -> Result<Option<proc_macro2::Span>, ApplyError> {
+) -> Result<Option<proc_macro2::Span>, ApplyError>
+where
+    R: Read,
+    W: Write,
+{
     let mut buf = Vec::new();
     source.read_to_end(&mut buf).map_err(ApplyError::Read)?;
     let text = core::str::from_utf8(&buf).map_err(ApplyError::Utf)?;

@@ -1,0 +1,46 @@
+name: dependabot-auto-merge
+
+# Turns on auto-merge for Dependabot's pull requests: GitHub merges each once
+# the checks the master ruleset requires pass. The push to master then runs
+# ci.yml, whose release jobs open a release pull request for the update.
+#
+# The token comes from the repository's GitHub App, not GITHUB_TOKEN: GitHub
+# makes the merge as whoever turned auto-merge on, and a push made with
+# GITHUB_TOKEN starts no workflows, so ci.yml would never run on master. A run
+# that Dependabot triggers sees only Dependabot secrets, so BOT_CLIENT_ID and
+# BOT_PRIVATE_KEY are Dependabot secrets as well as Actions secrets.
+
+on:
+  pull_request
+
+permissions: {}
+
+jobs:
+  auto-merge:
+    name: Auto-merge Dependabot PR
+    runs-on: ubuntu-latest
+    # Checks who opened the pull request, not github.actor: that's whoever
+    # triggered this run, which can be Dependabot on a pull request someone
+    # else opened. And only from a branch of this repository, as Dependabot's are.
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]'
+      && github.repository == github.event.pull_request.head.repo.full_name
+    steps:
+      # Workflows write: an actions update changes .github/workflows, which a
+      # GitHub App may only merge with that permission.
+      - name: Get a GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.BOT_CLIENT_ID }}
+          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-workflows: write
+
+      # Rebase: the only merge method the master ruleset allows.
+      - name: Enable auto-merge
+        run: gh pr merge --auto --rebase "$PR_URL"
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
