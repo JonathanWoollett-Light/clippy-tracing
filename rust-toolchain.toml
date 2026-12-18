@@ -1,0 +1,10 @@
+# The Rust that CI, the release workflow and local builds in this folder use.
+# CI denies clippy warnings, and each Rust release can add lints, so a new Rust
+# arrives as its own Dependabot pull request (dependabot.yml) rather than
+# failing every other pull request's clippy. `cargo install clippy-tracing`
+# doesn't read this file; the oldest Rust that builds clippy-tracing is
+# rust-version in Cargo.toml.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

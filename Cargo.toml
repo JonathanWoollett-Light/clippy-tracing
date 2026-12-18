@@ -1,2 +1,9 @@
 [workspace]
 members = ["clippy-tracing", "clippy-tracing-attributes"]
+resolver = "2"
+
+[workspace.package]
+# The oldest Rust that builds clippy-tracing (`cargo install clippy-tracing`)
+# and clippy-tracing-attributes, checked by the MSRV job in ci.yml. clap needs
+# 1.85.
+rust-version = "1.85"

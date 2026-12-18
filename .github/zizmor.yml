@@ -1,0 +1,6 @@
+rules:
+  # dependabot.yml's cargo updates wait a day, not a week: while cargo-deny
+  # fails, releases wait for Dependabot's fix (see the comment there).
+  dependabot-cooldown:
+    config:
+      days: 1

@@ -1,0 +1,48 @@
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    # Daily, with a day's cooldown: while cargo-deny fails on a crate yanked
+    # or with an advisory since, releases wait (ci.yml's publish job), so the fix
+    # should arrive within a day or two of being published. The cooldown
+    # still skips releases yanked within their first day; these are merged
+    # automatically (dependabot-auto-merge.yml), after which ci.yml's release
+    # jobs release them.
+    schedule:
+      interval: daily
+    cooldown:
+      default-days: 1
+    commit-message:
+      prefix: "chore"
+    groups:
+      dependencies:
+        patterns:
+          - "*"
+
+  # The Rust in rust-toolchain.toml. A new Rust can bring new clippy lints,
+  # which CI denies: then this pull request fails and waits for
+  # a fix, while the other Dependabot pull requests keep merging.
+  - package-ecosystem: rust-toolchain
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "chore"
+
+  # Actions are pinned to commit SHAs; Dependabot updates the SHA and the
+  # version in the comment after it. It skips docker:// images, so the
+  # actionlint image in ci.yml is updated by hand.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "chore"
+    groups:
+      actions:
+        patterns:
+          - "*"
