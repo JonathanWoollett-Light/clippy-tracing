@@ -1,0 +1,311 @@
+name: ci
+
+# Every check a change must pass, in parallel jobs so a failure says which kind
+# of check failed. docs/development.md lists the commands to run them locally.
+# On pushes to master, the release jobs at the end run once they all pass.
+
+on:
+  pull_request:
+    branches:
+      - master
+  push:
+    branches:
+      - master
+
+permissions:
+  contents: read
+
+# Rust comes from rustup, which the runners have. As dtolnay/rust-toolchain did:
+# coloured cargo output, no incremental builds (each run starts from scratch),
+# and rustup may copy a file it can't move across filesystems.
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+  RUSTUP_PERMIT_COPY_RENAME: 1
+
+# A new push to a pull request cancels the run for its previous push; every
+# push to master is checked in full.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  ci:
+    # Kept as "CI", the name branch protection may require.
+    name: CI
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      # The toolchain, components and profile in rust-toolchain.toml: a new Rust
+      # comes as a Dependabot pull request that changes that file.
+      - name: Install Rust
+        run: rustup toolchain install --no-self-update
+
+      - name: cargo fmt --check
+        run: cargo fmt --check
+
+      - name: cargo check
+        run: cargo check --all-targets --locked --all-features
+
+      - name: cargo clippy
+        run: cargo clippy --all-targets --locked --all-features -- --deny warnings
+
+      - name: cargo doc
+        run: cargo doc --no-deps --document-private-items --locked --all-features
+        env:
+          RUSTDOCFLAGS: --deny warnings
+
+      - name: cargo test
+        run: cargo test --locked --all-features
+
+      # On release-plz's release pull request only, so a release waits for it
+      # (docs/development.md's Releasing): cargo-deny passes in full, where the
+      # Dependencies job lets through errors a change didn't add.
+      - name: cargo deny check (release)
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-plz-') }}
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+
+  msrv:
+    name: MSRV build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # With the runner's stable, rather than install rust-toolchain.toml's.
+      - name: Read rust-version from Cargo.toml
+        id: msrv
+        run: echo "version=$(cargo metadata --no-deps --format-version 1 | jq --raw-output '.packages[0].rust_version')" >> "$GITHUB_OUTPUT"
+        env:
+          RUSTUP_TOOLCHAIN: stable
+
+      - name: Install Rust ${{ steps.msrv.outputs.version }}
+        run: rustup toolchain install "$MSRV" --profile minimal --no-self-update
+        env:
+          MSRV: ${{ steps.msrv.outputs.version }}
+
+      # The binary and the attribute crate, which is what `cargo install
+      # clippy-tracing` and a dependent build.
+      # RUSTUP_TOOLCHAIN, unlike `rustup default`, overrides rust-toolchain.toml.
+      - name: cargo build
+        run: cargo build --locked
+        env:
+          RUSTUP_TOOLCHAIN: ${{ steps.msrv.outputs.version }}
+
+  dependencies:
+    name: Dependencies (cargo-deny, cargo-machete)
+    runs-on: ubuntu-latest
+    steps:
+      # All history: the commit the change is based on is checked too.
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install cargo-deny and cargo-machete
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: cargo-deny,cargo-machete
+
+      # Advisories, licences, banned or duplicate crates and sources: deny.toml.
+      # Fails only on errors the change adds, against the pull request's base
+      # or the commit before the push: an advisory or yank published since
+      # doesn't hold up every change, only releases (see the CI job), until
+      # Dependabot's daily update fixes it. With no base to compare (a force
+      # push), every error counts. The runner's stable Rust runs cargo
+      # metadata for it, as the base may pin another.
+      - name: cargo deny check (errors the change adds)
+        run: |
+          if git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            git worktree add "$RUNNER_TEMP/base" "$BASE_SHA"
+            python3 scripts/deny_diff.py "$RUNNER_TEMP/base"
+          else
+            echo "No base commit to compare with; checking in full"
+            cargo deny check
+          fi
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          RUSTUP_TOOLCHAIN: stable
+
+      - name: cargo machete (unused dependencies)
+        if: ${{ !cancelled() }}
+        run: cargo machete
+
+  workflows:
+    name: Workflows (actionlint, zizmor)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Syntax, expressions and (with shellcheck) the shell in run: steps.
+      # Pinned by digest, which Dependabot doesn't update (it skips docker://
+      # images): to update, take a newer tag's digest from Docker Hub.
+      - name: actionlint
+        uses: docker://rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 # 1.7.12
+        with:
+          args: -color
+
+      # Security: pinning, permissions, injection, and dependabot.yml.
+      - name: zizmor
+        if: ${{ !cancelled() }}
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          advanced-security: false
+
+  markdown:
+    name: Markdown (markdownlint)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Which files and rules: .markdownlint-cli2.yaml.
+      - name: markdownlint
+        uses: DavidAnson/markdownlint-cli2-action@3ce8f712b5d8f31acd8e201be6d97e3d2bb23eb7 # v25.1.0
+
+  # Releases: on pushes to master only, once every check above has passed, so
+  # nothing is published from a commit CI failed. publish publishes a release
+  # if the push merged the release pull request and cargo-deny passes in full;
+  # release-pr then opens or updates the release pull request (version bump
+  # and CHANGELOG.md) and turns on its auto-merge, so GitHub merges it once the
+  # checks the master ruleset requires pass, and the push that makes runs
+  # publish again. Nothing is opened when no published file changed (see
+  # exclude in Cargo.toml), or only in docs, ci, test or style commits (see
+  # release_commits in release-plz.toml).
+  #
+  # Here rather than in a workflow of their own: that would need a
+  # workflow_run trigger to run after this one, which crates.io's trusted
+  # publishing refuses.
+  publish:
+    name: Publish
+    needs:
+      - ci
+      - msrv
+      - dependencies
+      - workflows
+      - markdown
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    # crates.io's trusted publisher for clippy-tracing and clippy-tracing-attributes is this workflow
+    # in this environment, which only master can use (the repository's settings), so
+    # no other job or branch can publish.
+    environment: release
+    concurrency:
+      group: release-${{ github.ref }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write # crates.io trusted publishing (OIDC)
+    outputs:
+      releases_created: ${{ steps.release.outputs.releases_created }}
+      releases: ${{ steps.release.outputs.releases }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install Rust
+        run: rustup toolchain install --no-self-update
+
+      # In full: the Dependencies job lets through errors a change didn't add,
+      # such as a dependency yanked since. Then nothing is published until
+      # Dependabot's daily update fixes it; the version stays unpublished, so
+      # the first push to pass publishes it. The release pull request waits for
+      # this too (the CI job).
+      - name: cargo deny check
+        id: deny
+        continue-on-error: true
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+
+      - name: Hold back the release
+        if: steps.deny.outcome == 'failure'
+        run: echo "::warning::cargo deny check fails, so no release is published until it passes"
+
+      # For the tag: GitHub refuses GITHUB_TOKEN, which can't have the
+      # workflows permission, a tag on a commit that changes a workflow.
+      - name: Get a GitHub App token
+        id: app-token
+        if: steps.deny.outcome == 'success'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.BOT_CLIENT_ID }}
+          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+          permission-contents: write
+          permission-workflows: write
+
+      # Publishes to crates.io, then tags the commit and creates a GitHub
+      # release, if the release pull request was just merged. No
+      # CARGO_REGISTRY_TOKEN: crates.io's trusted publishing exchanges the
+      # OIDC token (id-token: write above).
+      - name: release-plz release
+        id: release
+        if: steps.deny.outcome == 'success'
+        uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
+        with:
+          command: release
+        env:
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+
+  # With the repository's GitHub App token (secrets BOT_CLIENT_ID and
+  # BOT_PRIVATE_KEY), not GITHUB_TOKEN: GitHub starts no workflows for what
+  # GITHUB_TOKEN does, so with it the pull request would get no checks and
+  # could never merge, and its merge wouldn't run this workflow to publish.
+  release-pr:
+    name: Release pull request
+    needs: publish
+    runs-on: ubuntu-latest
+    concurrency:
+      group: release-pr-${{ github.ref }}
+      cancel-in-progress: false
+    permissions: {}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install Rust
+        run: rustup toolchain install --no-self-update
+
+      - name: Get a GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.BOT_CLIENT_ID }}
+          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: release-plz release-pr
+        id: release-pr
+        uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
+        with:
+          command: release-pr
+        env:
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+
+      # Rebase: the only merge method the master ruleset allows. To hold a
+      # release back, turn auto-merge off on the pull request; the next push to
+      # master turns it on again.
+      - name: Enable auto-merge on the release PR
+        if: steps.release-pr.outputs.prs_created == 'true'
+        run: gh pr merge --auto --rebase "$PR_URL"
+        env:
+          PR_URL: ${{ fromJson(steps.release-pr.outputs.pr || '{}').html_url }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
