@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.7.1](https://github.com/JonathanWoollett-Light/clippy-tracing/compare/clippy-tracing-v0.7.0...clippy-tracing-v0.7.1) - 2026-12-20
+
+### Fixed
+
+- keep the OS error in messages for unreadable paths with walkdir 3
+- build and parse precise capturing with current syn and clap
+
+### Other
+
+- bump the dependencies group with 3 updates
+- add CI and MSRV shields to the README and fix its markdownlint issues
+- fix the lints Rust 1.100's clippy adds
+
 ## [0.7.0](https://github.com/JonathanWoollett-Light/clippy-tracing/compare/clippy-tracing-v0.6.0...clippy-tracing-v0.7.0) (2023-10-13)
 
 
