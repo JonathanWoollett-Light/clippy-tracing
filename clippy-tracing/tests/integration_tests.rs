@@ -76,7 +76,7 @@ fn exec_error() {
         .unwrap();
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(output.stdout, []);
-    let expected_stderr = format!("Error: Failed to read entry in file path: IO error for operation on {path}: No such file or directory (os error 2)\n");
+    let expected_stderr = format!("Error: Failed to read entry in file path: {path}: i/o error for operation: No such file or directory (os error 2)\n");
     assert_eq!(output.stderr, expected_stderr.as_bytes());
 }
 

@@ -298,7 +298,14 @@ enum ExecError {
 impl fmt::Display for ExecError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Entry(entry) => write!(f, "Failed to read entry in file path: {entry}"),
+            // walkdir's message names the path; the OS's reason is its source.
+            Self::Entry(entry) => {
+                write!(f, "Failed to read entry in file path: {entry}")?;
+                match entry.source() {
+                    Some(source) => write!(f, ": {source}"),
+                    None => Ok(()),
+                }
+            }
             Self::String => write!(f, "Failed to parse file path to string."),
             Self::File(file) => write!(f, "Failed to open file: {file}"),
             Self::Apply(apply) => write!(f, "Failed to run apply function: {apply}"),
