@@ -1,6 +1,6 @@
 [package]
 name = "clippy-tracing"
-version = "0.7.0"
+version = "0.7.1"
 edition = "2021"
 rust-version.workspace = true
 description = "A tool to add, remove and check for `tracing::instrument` in large projects where it is infeasible to manually add it to thousands of functions."

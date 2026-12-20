@@ -116,7 +116,7 @@ checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
 name = "clippy-tracing"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "clap",
  "itertools",
@@ -128,7 +128,7 @@ dependencies = [
 
 [[package]]
 name = "clippy-tracing-attributes"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "colorchoice"
