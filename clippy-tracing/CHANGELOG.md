@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.7.2](https://github.com/JonathanWoollett-Light/clippy-tracing/compare/clippy-tracing-v0.7.1...clippy-tracing-v0.7.2) - 2026-12-24
+
+### Other
+
+- update Cargo.lock dependencies
+
 ## [0.7.1](https://github.com/JonathanWoollett-Light/clippy-tracing/compare/clippy-tracing-v0.7.0...clippy-tracing-v0.7.1) - 2026-12-20
 
 ### Fixed
