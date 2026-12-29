@@ -171,6 +171,8 @@ struct FixVisitor<'a> {
     cfg_attr: Option<&'a str>,
     /// Source.
     list: SegmentedList,
+    /// True while visiting an `impl` for a trait that `fix` should not instrument.
+    skip_impl: bool,
 }
 impl From<FixVisitor<'_>> for String {
     fn from(visitor: FixVisitor) -> String {
@@ -179,9 +181,20 @@ impl From<FixVisitor<'_>> for String {
 }
 
 impl syn::visit::Visit<'_> for FixVisitor<'_> {
+    fn visit_item_impl(&mut self, i: &syn::ItemImpl) {
+        let prev = self.skip_impl;
+        self.skip_impl = skip_trait_impl(i);
+        syn::visit::visit_item_impl(self, i);
+        self.skip_impl = prev;
+    }
     fn visit_impl_item_fn(&mut self, i: &syn::ImplItemFn) {
         let attr = check_attributes(&i.attrs);
-        if !attr.instrumented && !attr.skipped && !attr.test && i.sig.constness.is_none() {
+        if !self.skip_impl
+            && !attr.instrumented
+            && !attr.skipped
+            && !attr.test
+            && i.sig.constness.is_none()
+        {
             let line = i.span().start().line;
 
             let attr_string = instrument(&i.sig, self.suffix, self.cfg_attr);
@@ -204,6 +217,36 @@ impl syn::visit::Visit<'_> for FixVisitor<'_> {
         }
         self.visit_block(&i.block);
     }
+}
+
+
+/// Traits whose methods `fix` should not instrument (issues #3 and #4).
+fn skip_trait_impl(i: &syn::ItemImpl) -> bool {
+    let Some((path, _)) = &i.trait_ else {
+        return false;
+    };
+    let idents = path
+        .segments
+        .iter()
+        .map(|s| s.ident.to_string())
+        .collect::<Vec<_>>();
+    matches!(
+        idents
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .as_slice(),
+        ["Display"]
+            | ["fmt", "Display"]
+            | ["std", "fmt", "Display"]
+            | ["core", "fmt", "Display"]
+            | ["Serialize"]
+            | ["Deserialize"]
+            | ["serde", "Serialize"]
+            | ["serde", "de", "Deserialize"]
+            | ["serde", "ser", "Serialize"]
+            | ["serde", "Deserialize"]
+    )
 }
 
 /// Returns the attribute to add to a function: the instrument macro, under `cfg_attr` if given.
@@ -438,6 +481,7 @@ where
                         .map(|x| (String::from(x), String::new()))
                         .collect(),
                 },
+                skip_impl: false,
             };
             visitor.visit_file(&ast);
             let out = String::from(visitor);

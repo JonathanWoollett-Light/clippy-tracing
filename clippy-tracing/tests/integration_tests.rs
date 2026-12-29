@@ -518,3 +518,13 @@ mod tests {
     assert_eq!(output.stderr, []);
     check_file(GIVEN, &path);
 }
+
+#[test]
+fn fix_skips_display_and_serde() {
+    const GIVEN: &str = "impl std::fmt::Display for Unit {\n    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n        Ok(())\n    }\n}\nimpl serde::Serialize for Unit {\n    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {\n        serializer.serialize_unit()\n    }\n}\nimpl Unit {\n    fn one() {}\n}";
+    #[cfg(not(feature = "log"))]
+    const EXPECTED: &str = "impl std::fmt::Display for Unit {\n    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n        Ok(())\n    }\n}\nimpl serde::Serialize for Unit {\n    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {\n        serializer.serialize_unit()\n    }\n}\nimpl Unit {\n    #[tracing::instrument(level = \"trace\", skip())]\n    fn one() {}\n}";
+    #[cfg(feature = "log")]
+    const EXPECTED: &str = "impl std::fmt::Display for Unit {\n    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n        Ok(())\n    }\n}\nimpl serde::Serialize for Unit {\n    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {\n        serializer.serialize_unit()\n    }\n}\nimpl Unit {\n    #[log_instrument::instrument]\n    fn one() {}\n}";
+    fix(GIVEN, EXPECTED, None);
+}
